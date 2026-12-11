@@ -43,6 +43,14 @@ impl Bitwise {
     }
 }
 
+fn rotate_right(x: u32, n: u32) -> u32 {
+    x.rotate_right(n)
+}
+
+fn shift_right(x: u32, n: u32) -> u32 {
+    x >> n
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -172,6 +180,130 @@ mod tests {
         assert_eq!(x.rotate_right(7).rotate_right(25), x);
         assert_ne!((x >> 7) << 7, x);
         assert_eq!(x.rotate_right(7).count_ones(), x.count_ones());
+    }
+
+    // shift_right
+
+    #[test]
+    fn test_shift_right_drops_the_lowest_bit() {
+        assert_eq!(shift_right(0b101, 1), 0b010);
+        assert_eq!(shift_right(0x8000_0001, 1), 0x4000_0000);
+    }
+
+    #[test]
+    fn test_shift_right_by_zero_is_identity() {
+        assert_eq!(shift_right(0x1234_5678, 0), 0x1234_5678);
+    }
+
+    #[test]
+    fn test_shift_right_fills_the_top_with_zeros() {
+        assert_eq!(shift_right(u32::MAX, 4), 0x0FFF_FFFF);
+        assert_eq!(shift_right(u32::MAX, 31), 1);
+        assert_eq!(shift_right(0x8000_0000, 31), 1);
+    }
+
+    #[test]
+    fn test_shift_right_by_n_divides_by_2_pow_n() {
+        assert_eq!(shift_right(0x1234_5678, 4), 0x1234_5678 / 16);
+        assert_eq!(shift_right(1000, 3), 1000 / 8);
+    }
+
+    #[test]
+    fn test_repeated_shift_right_eventually_reaches_zero() {
+        let mut x = 0xB2CA_AD69u32;
+        for _ in 0..32 {
+            x = shift_right(x, 1);
+        }
+        assert_eq!(x, 0);
+    }
+
+    // rotate_right
+
+    #[test]
+    fn test_rotate_right_moves_the_lowest_bit_to_the_top() {
+        assert_eq!(rotate_right(0b101, 1), 0x8000_0002);
+        assert_eq!(rotate_right(0x0000_0001, 1), 0x8000_0000);
+        assert_eq!(rotate_right(0x1234_5678, 8), 0x7812_3456);
+    }
+
+    #[test]
+    fn test_rotate_right_by_five_matches_the_worked_example() {
+        // 10110010 11001010 10101101 01101001 -> 01001101 10010110 01010101 01101011
+        assert_eq!(rotate_right(0xB2CA_AD69, 5), 0x4D96_556B);
+    }
+
+    #[test]
+    fn test_rotate_right_by_zero_or_word_size_is_identity() {
+        assert_eq!(rotate_right(0x1234_5678, 0), 0x1234_5678);
+        assert_eq!(rotate_right(0x1234_5678, 32), 0x1234_5678);
+    }
+
+    #[test]
+    fn test_rotate_right_amount_wraps_modulo_32() {
+        assert_eq!(rotate_right(0x1234_5678, 33), rotate_right(0x1234_5678, 1));
+        assert_eq!(rotate_right(0x1234_5678, 40), rotate_right(0x1234_5678, 8));
+    }
+
+    #[test]
+    fn test_rotate_right_amounts_add_up() {
+        let x = 0xB2CA_AD69;
+        assert_eq!(rotate_right(rotate_right(x, 7), 18), rotate_right(x, 25));
+        assert_eq!(rotate_right(rotate_right(x, 7), 25), x);
+    }
+
+    #[test]
+    fn test_rotate_right_is_undone_by_rotate_left() {
+        let x = 0xB2CA_AD69u32;
+        assert_eq!(rotate_right(x, 13).rotate_left(13), x);
+    }
+
+    #[test]
+    fn test_repeated_rotate_right_never_loses_bits() {
+        let original = 0xB2CA_AD69u32;
+        let mut x = original;
+        for _ in 0..32 {
+            x = rotate_right(x, 1);
+            assert_eq!(x.count_ones(), original.count_ones());
+        }
+        assert_eq!(x, original);
+    }
+
+    #[test]
+    fn test_rotate_right_fixed_points() {
+        for n in 0..32 {
+            assert_eq!(rotate_right(0, n), 0);
+            assert_eq!(rotate_right(u32::MAX, n), u32::MAX);
+        }
+    }
+
+    #[test]
+    fn test_rotate_right_and_shift_right_differ_on_the_dropped_bit() {
+        assert_eq!(rotate_right(1, 1), 0x8000_0000);
+        assert_eq!(shift_right(1, 1), 0);
+    }
+
+    // SHA-256 sigma functions built from the two primitives
+
+    #[test]
+    fn test_small_sigma_functions_on_a_single_bit() {
+        let small_sigma0 =
+            |x: u32| rotate_right(x, 7) ^ rotate_right(x, 18) ^ shift_right(x, 3);
+        let small_sigma1 =
+            |x: u32| rotate_right(x, 17) ^ rotate_right(x, 19) ^ shift_right(x, 10);
+        assert_eq!(small_sigma0(1), 0x0200_4000);
+        assert_eq!(small_sigma1(1), 0x0000_A000);
+        assert_eq!(small_sigma0(0), 0);
+        assert_eq!(small_sigma1(0), 0);
+    }
+
+    #[test]
+    fn test_big_sigma_functions_on_a_single_bit() {
+        let big_sigma0 =
+            |x: u32| rotate_right(x, 2) ^ rotate_right(x, 13) ^ rotate_right(x, 22);
+        let big_sigma1 =
+            |x: u32| rotate_right(x, 6) ^ rotate_right(x, 11) ^ rotate_right(x, 25);
+        assert_eq!(big_sigma0(1), 0x4008_0400);
+        assert_eq!(big_sigma1(1), 0x0420_0080);
     }
 
     #[test]
