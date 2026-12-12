@@ -158,3 +158,65 @@ Each function combines two rotations and one shift with XOR.
 Rotation and shifting produce different transformations, and combining them creates the bit mixing a cryptographic hash needs. Rotation alone does not make SHA-256 secure: security comes from the complete construction, including its nonlinear operations, message schedule, constants and repeated compression rounds.
 
 `ROTR`, `SHR` and XOR appear throughout the algorithm, so they should be well understood before implementing it.
+
+## Step 4: Modular Addition
+
+SHA-256 uses addition modulo $2^{32}$. When a result exceeds the maximum `u32` value, it wraps around.
+
+```rust
+fn add(a: u32, b: u32) -> u32 {
+    a.wrapping_add(b)
+}
+```
+
+```text
+0xFFFFFFFF + 1 = 0x00000000
+0xFFFFFFFF + 2 = 0x00000001
+```
+
+Ordinary checked addition (`checked_add`, or `+` in a debug build) must not be used for the algorithm. It reports overflow as `None` or a panic, but the specification defines the arithmetic as modulo $2^{32}$, so wrapping is the required behavior.
+
+## Step 5: Boolean Functions
+
+The operations from the previous steps combine into two functions used inside the 64 compression rounds.
+
+### Choice (Ch)
+
+$$
+Ch(x,y,z) = (x \land y) \oplus (\lnot x \land z)
+$$
+
+For each bit position, `x` chooses between `y` and `z`: if the bit of `x` is 1 the result takes the bit from `y`, otherwise from `z`.
+
+### Majority (Maj)
+
+$$
+Maj(x,y,z) = (x \land y) \oplus (x \land z) \oplus (y \land z)
+$$
+
+For each bit position, the result is the value held by at least two of the three inputs.
+
+```rust
+fn ch(x: u32, y: u32, z: u32) -> u32 {
+    (x & y) ^ (!x & z)
+}
+
+fn maj(x: u32, y: u32, z: u32) -> u32 {
+    (x & y) ^ (x & z) ^ (y & z)
+}
+```
+
+Truth tables for a single bit:
+
+| x | y | z | Ch | Maj |
+| - | - | - | -- | --- |
+| 0 | 0 | 0 | 0  | 0   |
+| 0 | 0 | 1 | 1  | 0   |
+| 0 | 1 | 0 | 0  | 0   |
+| 0 | 1 | 1 | 1  | 1   |
+| 1 | 0 | 0 | 0  | 0   |
+| 1 | 0 | 1 | 0  | 1   |
+| 1 | 1 | 0 | 1  | 1   |
+| 1 | 1 | 1 | 1  | 1   |
+
+These five operations (bitwise logic, rotation, shifting, modular addition, and Ch/Maj) are the foundation for the rest of the implementation. Make sure they are understood before moving on to message padding in Step 6.

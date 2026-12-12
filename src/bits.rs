@@ -51,6 +51,21 @@ fn shift_right(x: u32, n: u32) -> u32 {
     x >> n
 }
 
+// SHA-256 arithmetic is modulo 2^32, so overflow wraps around instead of failing.
+fn add(a: u32, b: u32) -> u32 {
+    a.wrapping_add(b)
+}
+
+// Choice: for each bit, take the bit from y where x is 1, otherwise from z.
+fn ch(x: u32, y: u32, z: u32) -> u32 {
+    (x & y) ^ (!x & z)
+}
+
+// Majority: for each bit, take the value held by at least two of x, y and z.
+fn maj(x: u32, y: u32, z: u32) -> u32 {
+    (x & y) ^ (x & z) ^ (y & z)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -306,27 +321,127 @@ mod tests {
         assert_eq!(big_sigma1(1), 0x0420_0080);
     }
 
+    // add (addition modulo 2^32)
+
     #[test]
-    fn test_wrapping_addition_is_modulo_2_pow_32() {
-        assert_eq!(u32::MAX.wrapping_add(1), 0);
-        assert_eq!(u32::MAX.wrapping_add(2), 1);
-        assert_eq!(0xFFFF_FFF0u32.wrapping_add(0x20), 0x10);
-        assert_eq!(u32::MAX.checked_add(1), None);
+    fn test_add_without_overflow_is_ordinary_addition() {
+        assert_eq!(add(1, 2), 3);
+        assert_eq!(add(0x1234_5678, 0x0000_0008), 0x1234_5680);
     }
 
     #[test]
-    fn test_choice_selects_y_where_x_is_one_else_z() {
-        let ch = |x: u32, y: u32, z: u32| (x & y) ^ (!x & z);
+    fn test_add_wraps_around_on_overflow() {
+        assert_eq!(add(u32::MAX, 1), 0);
+        assert_eq!(add(u32::MAX, 2), 1);
+        assert_eq!(add(0xFFFF_FFF0, 0x20), 0x10);
+        assert_eq!(add(u32::MAX, u32::MAX), 0xFFFF_FFFE);
+    }
+
+    #[test]
+    fn test_add_matches_u64_addition_reduced_modulo_2_pow_32() {
+        let values = [0, 1, 0x7FFF_FFFF, 0x8000_0000, 0xDEAD_BEEF, u32::MAX];
+        for &a in &values {
+            for &b in &values {
+                assert_eq!(add(a, b) as u64, (a as u64 + b as u64) % (1u64 << 32));
+            }
+        }
+    }
+
+    #[test]
+    fn test_add_on_sha256_initial_hash_values() {
+        // 0x6a09e667 + 0xbb67ae85 = 0x1_2571_94ec, which wraps to 0x2571_94ec.
+        assert_eq!(add(0x6A09_E667, 0xBB67_AE85), 0x2571_94EC);
+    }
+
+    #[test]
+    fn test_add_is_commutative_and_associative_even_when_wrapping() {
+        let (a, b, c) = (0xFFFF_FFF0u32, 0x8000_0000u32, 0x1234_5678u32);
+        assert_eq!(add(a, b), add(b, a));
+        assert_eq!(add(add(a, b), c), add(a, add(b, c)));
+    }
+
+    #[test]
+    fn test_add_zero_is_identity_and_twos_complement_negation_cancels() {
+        let x = 0xDEAD_BEEFu32;
+        assert_eq!(add(x, 0), x);
+        assert_eq!(add(x, add(!x, 1)), 0);
+    }
+
+    #[test]
+    fn test_checked_addition_would_fail_where_add_wraps() {
+        assert_eq!(u32::MAX.checked_add(1), None);
+        assert_eq!(add(u32::MAX, 1), 0);
+    }
+
+    // ch (choice)
+
+    #[test]
+    fn test_ch_truth_table() {
+        // Per bit: if x is 1 the result is y, otherwise z.
+        for x in 0..=1u32 {
+            for y in 0..=1u32 {
+                for z in 0..=1u32 {
+                    let expected = if x == 1 { y } else { z };
+                    assert_eq!(ch(x, y, z), expected, "ch({x}, {y}, {z})");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn test_ch_selects_y_where_x_is_one_else_z() {
         assert_eq!(ch(0xFFFF_0000, 0x1234_5678, 0x9ABC_DEF0), 0x1234_DEF0);
         assert_eq!(ch(u32::MAX, 0x1234_5678, 0x9ABC_DEF0), 0x1234_5678);
         assert_eq!(ch(0, 0x1234_5678, 0x9ABC_DEF0), 0x9ABC_DEF0);
     }
 
     #[test]
-    fn test_majority_returns_the_bit_held_by_at_least_two_inputs() {
-        let maj = |x: u32, y: u32, z: u32| (x & y) ^ (x & z) ^ (y & z);
+    fn test_ch_special_cases() {
+        let x = 0xF0F0_1234u32;
+        let y = 0x1234_5678u32;
+        assert_eq!(ch(x, y, y), y);
+        assert_eq!(ch(x, u32::MAX, 0), x);
+        assert_eq!(ch(x, 0, u32::MAX), !x);
+    }
+
+    // maj (majority)
+
+    #[test]
+    fn test_maj_truth_table() {
+        // Per bit: the result is 1 when at least two inputs are 1.
+        for x in 0..=1u32 {
+            for y in 0..=1u32 {
+                for z in 0..=1u32 {
+                    let expected = if x + y + z >= 2 { 1 } else { 0 };
+                    assert_eq!(maj(x, y, z), expected, "maj({x}, {y}, {z})");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn test_maj_returns_the_bit_held_by_at_least_two_inputs() {
         assert_eq!(maj(0b1100, 0b1010, 0b0110), 0b1110);
         assert_eq!(maj(A, A, B), A);
         assert_eq!(maj(0, 0, u32::MAX), 0);
+    }
+
+    #[test]
+    fn test_maj_is_symmetric_in_its_arguments() {
+        let (x, y, z) = (0xF0F0_1234u32, 0x1234_5678u32, 0x9ABC_DEF0u32);
+        let expected = maj(x, y, z);
+        assert_eq!(maj(x, z, y), expected);
+        assert_eq!(maj(y, x, z), expected);
+        assert_eq!(maj(y, z, x), expected);
+        assert_eq!(maj(z, x, y), expected);
+        assert_eq!(maj(z, y, x), expected);
+    }
+
+    #[test]
+    fn test_maj_with_a_constant_input_reduces_to_and_or_or() {
+        let x = 0xF0F0_1234u32;
+        let y = 0x1234_5678u32;
+        assert_eq!(maj(x, y, 0), x & y);
+        assert_eq!(maj(x, y, u32::MAX), x | y);
     }
 }
